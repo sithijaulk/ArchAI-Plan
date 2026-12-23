@@ -1,14 +1,8 @@
 """
-Dataset preparation, partitioning, and validation schemas for Phase 9.
+Dataset preparation, partitioning, and validation schemas for GABGEN.
+Uses PEP 562 lazy imports so standalone Colab training (resplan_loader.py)
+does not eagerly require optional evaluation schemas.py.
 """
-from .schemas import (
-    ExpertRatingScale,
-    ExpertArchitecturalEvaluation,
-    DatasetRecord,
-    DatasetSplitMetadata,
-    SiteGroupedDatasetSplit,
-    DatasetSanityReport,
-)
 
 __all__ = [
     "ExpertRatingScale",
@@ -18,3 +12,10 @@ __all__ = [
     "SiteGroupedDatasetSplit",
     "DatasetSanityReport",
 ]
+
+
+def __getattr__(name: str):
+    if name in __all__:
+        from . import schemas
+        return getattr(schemas, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

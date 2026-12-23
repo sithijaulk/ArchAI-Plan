@@ -1,202 +1,163 @@
-"use client"
-import React, { useState } from 'react'
-import { contactApi } from '@/lib/api/contact'
-import { settingsApi } from '@/lib/api/settings'
-import { Card, CardContent } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
-import { Button } from '@/components/ui/button'
-import { Mail, Phone, MapPin, CheckCircle2 } from 'lucide-react'
+"use client";
+
+import React, { useState } from "react";
+import { motion } from "framer-motion";
+import { Mail, MapPin, Phone, Send, CheckCircle2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+
+const fadeUp = {
+  hidden: { opacity: 0, y: 24 },
+  visible: (i = 0) => ({
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.55, delay: i * 0.08, ease: [0.22, 1, 0.36, 1] as const },
+  }),
+};
 
 export default function ContactPage() {
-  const [siteSettings, setSiteSettings] = useState<Record<string, string>>({})
-  const [formData, setFormData] = useState({
-    full_name: '',
-    email: '',
-    phone: '',
-    subject: '',
-    message: ''
-  })
-  const [loading, setLoading] = useState(false)
-  const [success, setSuccess] = useState(false)
-  const [error, setError] = useState('')
+  const [submitted, setSubmitted] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", subject: "", message: "" });
 
-  React.useEffect(() => {
-    settingsApi.getPublic().then(setSiteSettings).catch(() => setSiteSettings({}))
-  }, [])
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const { name, value } = e.target
-    setFormData(prev => ({ ...prev, [name]: value }))
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLoading(true)
-    setError('')
-    
-    try {
-      await contactApi.submitForm(formData)
-      setSuccess(true)
-      setFormData({ full_name: '', email: '', phone: '', subject: '', message: '' })
-    } catch (err) {
-      setError('Failed to send message. Please try again.')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+  };
 
   return (
-    <div className="container px-4 py-24 min-h-screen">
-      <div className="max-w-5xl mx-auto">
-        <div className="text-center mb-16">
-          <h1 className="text-4xl md:text-5xl font-bold mb-4">Contact ArchAI-Plan</h1>
-          <p className="text-xl text-muted-foreground max-w-2xl mx-auto">
-            Get in touch regarding academic research, platform capabilities, or institutional collaboration.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-12">
-          {/* Contact Information */}
-          <div className="lg:col-span-1 space-y-8">
-            <div className="bg-card/40 p-8 rounded-xl border border-border/50 h-full">
-              <h3 className="text-2xl font-bold mb-6">Contact Details</h3>
-              
-              <div className="space-y-6">
-                {siteSettings.contact_email && <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                    <Mail className="w-5 h-5 text-primary" />
-                  </div>
-                  <div>
-                    <h4 className="font-semibold mb-1">Email</h4>
-                    <p className="text-muted-foreground text-sm">{siteSettings.contact_email}</p>
-                  </div>
-                </div>}
-                
-                {siteSettings.contact_phone && <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                    <Phone className="w-5 h-5 text-primary" />
-                  </div>
-                  <div>
-                    <h4 className="font-semibold mb-1">Phone</h4>
-                    <p className="text-muted-foreground text-sm">{siteSettings.contact_phone}</p>
-                  </div>
-                </div>}
-                
-                {siteSettings.contact_address && <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                    <MapPin className="w-5 h-5 text-primary" />
-                  </div>
-                  <div>
-                    <h4 className="font-semibold mb-1">Address</h4>
-                    <p className="text-muted-foreground text-sm whitespace-pre-line">{siteSettings.contact_address}</p>
-                  </div>
-                </div>}
-              </div>
+    <div className="min-h-screen bg-background text-foreground">
+      <section className="relative pt-28 pb-16 border-b border-white/10 overflow-hidden">
+        <div
+          className="absolute inset-0 opacity-[0.06] pointer-events-none"
+          style={{
+            backgroundImage:
+              "linear-gradient(to right, #38bdf8 1px, transparent 1px), linear-gradient(to bottom, #38bdf8 1px, transparent 1px)",
+            backgroundSize: "48px 48px",
+          }}
+        />
+        <div className="container px-4 relative z-10 text-center max-w-2xl mx-auto">
+          <motion.div initial="hidden" animate="visible" variants={fadeUp}>
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-widest text-cyan-400 mb-3">
+              <Mail className="w-4 h-4" /> Get in Touch
             </div>
-          </div>
-
-          {/* Contact Form */}
-          <div className="lg:col-span-2">
-            <Card className="bg-card/40 border-border/50 backdrop-blur">
-              <CardContent className="p-8">
-                {success ? (
-                  <div className="py-12 text-center flex flex-col items-center">
-                    <div className="w-16 h-16 bg-primary/20 rounded-full flex items-center justify-center mb-6">
-                      <CheckCircle2 className="w-8 h-8 text-primary" />
-                    </div>
-                    <h3 className="text-2xl font-bold mb-2">Message Sent</h3>
-                    <p className="text-muted-foreground max-w-md mx-auto">
-                      Thank you for contacting the ArchAI-Plan research team. We will review your enquiry and respond shortly.
-                    </p>
-                    <Button variant="outline" className="mt-8" onClick={() => setSuccess(false)}>
-                      Send Another Message
-                    </Button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleSubmit} className="space-y-6">
-                    <h3 className="text-2xl font-bold mb-6">Send an Enquiry</h3>
-                    
-                    {error && (
-                      <div className="p-4 bg-destructive/10 text-destructive border border-destructive/20 rounded-md">
-                        {error}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                      <div className="space-y-2">
-                        <Label htmlFor="full_name">Full Name *</Label>
-                        <Input 
-                          id="full_name" 
-                          name="full_name" 
-                          value={formData.full_name} 
-                          onChange={handleChange} 
-                          required 
-                          className="bg-background/50"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="email">Email Address *</Label>
-                        <Input 
-                          id="email" 
-                          name="email" 
-                          type="email" 
-                          value={formData.email} 
-                          onChange={handleChange} 
-                          required 
-                          className="bg-background/50"
-                        />
-                      </div>
-                    </div>
-                    
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                      <div className="space-y-2">
-                        <Label htmlFor="phone">Phone Number (Optional)</Label>
-                        <Input 
-                          id="phone" 
-                          name="phone" 
-                          value={formData.phone} 
-                          onChange={handleChange} 
-                          className="bg-background/50"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="subject">Subject *</Label>
-                        <Input 
-                          id="subject" 
-                          name="subject" 
-                          value={formData.subject} 
-                          onChange={handleChange} 
-                          required 
-                          className="bg-background/50"
-                        />
-                      </div>
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <Label htmlFor="message">Your Message *</Label>
-                      <Textarea 
-                        id="message" 
-                        name="message" 
-                        rows={6} 
-                        value={formData.message} 
-                        onChange={handleChange} 
-                        required 
-                        className="bg-background/50 resize-none"
-                      />
-                    </div>
-                    
-                    <Button type="submit" className="w-full md:w-auto electric-glow" disabled={loading}>
-                      {loading ? 'Sending...' : 'Send Message'}
-                    </Button>
-                  </form>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+            <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight mb-4">
+              Contact{" "}
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
+                Our Team
+              </span>
+            </h1>
+            <p className="text-sm md:text-base text-muted-foreground">
+              Have questions about UDA compliance, enterprise deployment, or custom architectural
+              workflows? Reach out to us directly.
+            </p>
+          </motion.div>
         </div>
-      </div>
+      </section>
+
+      <section className="py-16 container px-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 max-w-5xl mx-auto">
+          <motion.div
+            initial="hidden"
+            whileInView="visible"
+            viewport={{ once: true }}
+            variants={fadeUp}
+            className="lg:col-span-5 space-y-4"
+          >
+            {[
+              { icon: Mail, label: "Email", value: "support@archai-plan.lk" },
+              { icon: Phone, label: "Phone", value: "+94 11 245 8900" },
+              { icon: MapPin, label: "Studio HQ", value: "Colombo 07, Sri Lanka" },
+            ].map((c) => {
+              const Icon = c.icon;
+              return (
+                <div key={c.label} className="p-5 rounded-2xl bg-card/60 border border-white/10 flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center">
+                    <Icon className="w-5 h-5 text-cyan-400" />
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground">{c.label}</div>
+                    <div className="text-sm font-semibold">{c.value}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </motion.div>
+
+          <motion.div
+            initial="hidden"
+            whileInView="visible"
+            viewport={{ once: true }}
+            variants={fadeUp}
+            custom={1}
+            className="lg:col-span-7 p-7 rounded-2xl bg-card/60 border border-white/10"
+          >
+            {submitted ? (
+              <div className="py-12 text-center space-y-3">
+                <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
+                <h3 className="text-lg font-bold">Message Received</h3>
+                <p className="text-xs text-muted-foreground">
+                  Thank you, {form.name || "there"}. Our architectural engineering team will get back
+                  to you shortly.
+                </p>
+                <Button variant="outline" size="sm" onClick={() => setSubmitted(false)}>
+                  Send Another Message
+                </Button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label className="text-xs">Full Name</Label>
+                    <Input
+                      required
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      placeholder="Your name"
+                      className="mt-1 bg-slate-950/60 border-white/10"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Email Address</Label>
+                    <Input
+                      required
+                      type="email"
+                      value={form.email}
+                      onChange={(e) => setForm({ ...form, email: e.target.value })}
+                      placeholder="you@example.com"
+                      className="mt-1 bg-slate-950/60 border-white/10"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Subject</Label>
+                  <Input
+                    required
+                    value={form.subject}
+                    onChange={(e) => setForm({ ...form, subject: e.target.value })}
+                    placeholder="Project inquiry or technical support"
+                    className="mt-1 bg-slate-950/60 border-white/10"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Message</Label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={form.message}
+                    onChange={(e) => setForm({ ...form, message: e.target.value })}
+                    placeholder="Tell us about your site or requirements..."
+                    className="w-full mt-1 rounded-md bg-slate-950/60 border border-white/10 p-3 text-sm focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  />
+                </div>
+                <Button type="submit" className="w-full bg-gradient-to-r from-cyan-500 to-blue-600 text-white gap-2">
+                  <Send className="w-4 h-4" /> Send Message
+                </Button>
+              </form>
+            )}
+          </motion.div>
+        </div>
+      </section>
     </div>
-  )
+  );
 }

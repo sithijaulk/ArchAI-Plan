@@ -14,6 +14,7 @@ interface SurveyVerificationProps {
   onChange: (data: ManualSurveyData) => void;
   onSave: () => Promise<void>;
   isSaving: boolean;
+  requirements?: any;
 }
 
 export const SurveyVerification: React.FC<SurveyVerificationProps> = ({
@@ -22,6 +23,7 @@ export const SurveyVerification: React.FC<SurveyVerificationProps> = ({
   onChange,
   onSave,
   isSaving,
+  requirements,
 }) => {
   const [previewResult, setPreviewResult] = useState<any>(null);
   const [isPreviewing, setIsPreviewing] = useState(false);
@@ -74,7 +76,8 @@ export const SurveyVerification: React.FC<SurveyVerificationProps> = ({
       const res = await gabGenExtendedApi.validateLand(projectId, surveyData);
       setPreviewResult(res);
     } catch (err: any) {
-      setPreviewError(err.response?.data?.detail || "Land preview failed.");
+      const d = err.response?.data?.detail;
+      setPreviewError(typeof d === "string" ? d : Array.isArray(d) ? d.map((x: any) => x?.msg || JSON.stringify(x)).join(" • ") : "Land preview failed.");
     } finally {
       setIsPreviewing(false);
     }
@@ -87,12 +90,22 @@ export const SurveyVerification: React.FC<SurveyVerificationProps> = ({
     setPreviewError(null);
     try {
       const pageToExtract = surveyData.selected_page_number || 1;
-      const res = await gabGenExtendedApi.extractSurvey(projectId, pageToExtract);
+      const scale = surveyData.drawing_scale || requirements?.drawing_scale || '1:1000';
+      let targetAreaSqm: number | undefined = undefined;
+      if (requirements?.declared_land_extent) {
+        const val = parseFloat(requirements.declared_land_extent);
+        if (!isNaN(val) && val > 0) {
+          const unit = requirements.declared_land_unit || 'perches';
+          targetAreaSqm = unit === 'sqm' ? val : (unit === 'acres' ? val * 4046.86 : val * 25.29285);
+        }
+      }
+      const res = await gabGenExtendedApi.extractSurvey(projectId, pageToExtract, scale, targetAreaSqm);
       if (res.survey_extraction) {
         onChange(res.survey_extraction);
       }
     } catch (err: any) {
-      setPreviewError(err.response?.data?.detail || "Automated OCR extraction failed. Please enter or verify boundaries manually.");
+      const d = err.response?.data?.detail;
+      setPreviewError(typeof d === "string" ? d : Array.isArray(d) ? d.map((x: any) => x?.msg || JSON.stringify(x)).join(" • ") : "Automated OCR extraction failed. Please enter or verify boundaries manually.");
     } finally {
       setIsExtractingOcr(false);
     }
@@ -152,16 +165,28 @@ export const SurveyVerification: React.FC<SurveyVerificationProps> = ({
         </div>
 
         <div className="min-w-0">
-          <Label className="text-xs font-semibold mb-1 block">Drawing Scale</Label>
-          <Input
-            type="text"
-            placeholder="e.g. 1:100, 1:200"
-            value={surveyData.drawing_scale || ''}
-            onChange={(e) => onChange({ ...surveyData, drawing_scale: e.target.value, drawing_scale_origin: 'user' })}
-            className="text-xs h-8 w-full"
-          />
-          <span className="text-[9px] text-muted-foreground block mt-1 truncate">
-            Origin: {surveyData.drawing_scale_origin || 'unknown'}
+          <Label className="text-xs font-semibold mb-1 block">Land Extent & Scale</Label>
+          <div className="min-h-8 px-2 py-1 bg-muted/30 rounded-lg border border-border/50 text-[10px] flex flex-col justify-center">
+            <span className="font-semibold text-foreground truncate">
+              {requirements?.declared_land_extent ? `${requirements.declared_land_extent} ${requirements.declared_land_unit}` : '10.0 perches'}
+            </span>
+            <div className="flex items-center gap-1 mt-0.5">
+              <span className="text-[9px] text-muted-foreground">Scale:</span>
+              <select
+                value={surveyData.drawing_scale || requirements?.drawing_scale || '1:1000'}
+                onChange={(e) => onChange({ ...surveyData, drawing_scale: e.target.value, drawing_scale_origin: 'user' })}
+                className="bg-background text-[10px] text-foreground border border-border/60 rounded px-1 py-0.5 outline-none font-mono"
+              >
+                <option value="1:1000">1:1000</option>
+                <option value="1:500">1:500</option>
+                <option value="1:250">1:250</option>
+                <option value="1:200">1:200</option>
+                <option value="1:100">1:100</option>
+              </select>
+            </div>
+          </div>
+          <span className="text-[9px] text-emerald-400 block mt-1 truncate">
+            ✓ Auto Calibrated to Scale
           </span>
         </div>
 

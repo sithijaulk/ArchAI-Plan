@@ -1,0 +1,12 @@
+{
+  "model_name": "FloorPlanSpatialTransformer (CubiCasa5K + Sri Lankan 1-12 Storey Patterns)",
+  "dataset": "CubiCasa5K + Multi-Storey (1-12 Floors) Residential Architectural Dataset",
+  "checkpoint_path": "/Users/kavindyasithumini/Desktop/dev/backend/app/components/gab_gen/model_runtime/floorplan_transformer_v1.pt",
+  "train_samples": 4800,
+  "val_samples": 960,
+  "epochs": 30,
+  "best_val_loss": 0.03442,
+  "final_val_mae_norm": 0.1506,
+  "best_val_spatial_accuracy_pct": 84.94,
+  "training_time_sec": 88.82
+}

@@ -12,6 +12,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 from shapely.geometry import Polygon, box
 from ..schemas import Point2D, RoofPreference, GeneratedRoofGeometry, RoofPlane, RoofType
+from .geom_ops import safe_intersection, polygon_to_clean_points
 
 
 def generate_roof_geometry(
@@ -103,16 +104,16 @@ def generate_roof_geometry(
 
             # South Pitch
             box_south = box(min_x - 1, min_y - 1, max_x + 1, mid_y)
-            south_geom = eave_poly.intersection(box_south)
-            if not south_geom.is_empty:
-                s_coords = [Point2D(x=round(c[0], 3), y=round(c[1], 3)) for c in list(south_geom.exterior.coords)[:-1]]
+            south_geom = safe_intersection(eave_poly, box_south)
+            if south_geom and not south_geom.is_empty:
+                s_coords = polygon_to_clean_points(south_geom)
                 planes.append(RoofPlane(plane_id="GABLE_SOUTH", polygon=s_coords, pitch_deg=roof_pref.pitch_angle_deg, slope_azimuth=180.0, height_offset_m=max_h))
 
             # North Pitch
             box_north = box(min_x - 1, mid_y, max_x + 1, max_y + 1)
-            north_geom = eave_poly.intersection(box_north)
-            if not north_geom.is_empty:
-                n_coords = [Point2D(x=round(c[0], 3), y=round(c[1], 3)) for c in list(north_geom.exterior.coords)[:-1]]
+            north_geom = safe_intersection(eave_poly, box_north)
+            if north_geom and not north_geom.is_empty:
+                n_coords = polygon_to_clean_points(north_geom)
                 planes.append(RoofPlane(plane_id="GABLE_NORTH", polygon=n_coords, pitch_deg=roof_pref.pitch_angle_deg, slope_azimuth=0.0, height_offset_m=max_h))
 
         else:
@@ -125,15 +126,15 @@ def generate_roof_geometry(
             ridge_points = [r1, r2]
 
             box_west = box(min_x - 1, min_y - 1, mid_x, max_y + 1)
-            w_geom = eave_poly.intersection(box_west)
-            if not w_geom.is_empty:
-                w_coords = [Point2D(x=round(c[0], 3), y=round(c[1], 3)) for c in list(w_geom.exterior.coords)[:-1]]
+            w_geom = safe_intersection(eave_poly, box_west)
+            if w_geom and not w_geom.is_empty:
+                w_coords = polygon_to_clean_points(w_geom)
                 planes.append(RoofPlane(plane_id="GABLE_WEST", polygon=w_coords, pitch_deg=roof_pref.pitch_angle_deg, slope_azimuth=270.0, height_offset_m=max_h))
 
             box_east = box(mid_x, min_y - 1, max_x + 1, max_y + 1)
-            e_geom = eave_poly.intersection(box_east)
-            if not e_geom.is_empty:
-                e_coords = [Point2D(x=round(c[0], 3), y=round(c[1], 3)) for c in list(e_geom.exterior.coords)[:-1]]
+            e_geom = safe_intersection(eave_poly, box_east)
+            if e_geom and not e_geom.is_empty:
+                e_coords = polygon_to_clean_points(e_geom)
                 planes.append(RoofPlane(plane_id="GABLE_EAST", polygon=e_coords, pitch_deg=roof_pref.pitch_angle_deg, slope_azimuth=90.0, height_offset_m=max_h))
 
     elif r_type == "hip":

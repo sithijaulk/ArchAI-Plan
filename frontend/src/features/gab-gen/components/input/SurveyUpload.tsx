@@ -58,7 +58,9 @@ export const SurveyUpload: React.FC<SurveyUploadProps> = ({
     }
 
     onUploadFile(file).catch((err) => {
-      setErrorMsg(err.response?.data?.detail || "Upload failed. Please check the file and try again.");
+      const detail = err.response?.data?.detail;
+      const msg = typeof detail === 'string' ? detail : (detail?.message || err.message || "Upload failed. Please check the file and try again.");
+      setErrorMsg(msg);
     });
   };
 

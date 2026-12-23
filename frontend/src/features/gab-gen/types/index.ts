@@ -102,6 +102,8 @@ export interface RoomRequirement {
   priority: 'high' | 'medium' | 'low';
   custom_name?: string;
   window_orientation_preference?: string;
+  attached_to_room_id?: string;
+  has_attached_bathroom?: boolean;
   notes?: string;
 }
 
@@ -116,6 +118,9 @@ export interface RegulatoryContext {
   zone_confirmed?: boolean;
   road_width?: number;
   road_category?: string;
+  latitude?: number;
+  longitude?: number;
+  uda_declared_area?: boolean;
   site_restrictions?: {
     restriction_type: string;
     checked: boolean;
@@ -274,6 +279,8 @@ export interface WindowDefinition {
   width_m: number;
   height_m: number;
   orientation?: string | null;
+  wall_axis?: 'horizontal' | 'vertical' | null;
+  sill_height_m?: number | null;
   is_exterior: boolean;
   verification_status: string;
 }

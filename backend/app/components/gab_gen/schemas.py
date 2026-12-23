@@ -199,6 +199,9 @@ class RegulatoryContextInput(BaseModel):
     # Not collected from the user any more; populated from verified survey data when available.
     road_width: Optional[float] = None
     road_category: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    uda_declared_area: Optional[bool] = None
     site_restrictions: List[SiteRestrictionCheck] = Field(default_factory=list)
 
 
@@ -264,6 +267,8 @@ class RoomRequirement(BaseModel):
     priority: RoomPriority = Field(default=RoomPriority.HIGH)
     custom_name: Optional[str] = Field(default=None)
     window_orientation_preference: Optional[str] = Field(default=None, description="e.g. north, south, east, west, exterior_wall")
+    attached_to_room_id: Optional[str] = Field(default=None, description="Parent bedroom ID for attached ensuite bathrooms")
+    has_attached_bathroom: Optional[bool] = Field(default=False, description="Whether this bedroom includes an attached ensuite bathroom")
     notes: Optional[str] = Field(default=None, description="Free-text customer preference for this room")
 
 
@@ -282,7 +287,7 @@ class ClientRequirementsInput(BaseModel):
 
     # Building Profile
     building_type: BuildingType = Field(default=BuildingType.RESIDENTIAL_HOUSE)
-    storey_count: int = Field(default=1, ge=1, le=4, description="Number of storeys (1-4)")
+    storey_count: int = Field(default=1, ge=1, le=50, description="Number of storeys (any positive integer; validated against UDA/Local Authority rules)")
     preferred_total_building_area: Optional[float] = Field(default=None, gt=0)
     preferred_ground_coverage: Optional[float] = Field(default=None, gt=0)
 
@@ -447,7 +452,9 @@ class DoorDefinition(BaseModel):
     wall_id: Optional[str] = None
     position: Point2D
     width_m: float = 0.90
-    swing_direction: Optional[str] = None
+    wall_axis: Optional[str] = "horizontal"
+    wall_angle_deg: Optional[float] = 0.0
+    swing_direction: Optional[str] = "inward"
     verification_status: str = "GEOMETRY_VERIFIED"
     is_external_entrance: bool = False
 
@@ -461,6 +468,8 @@ class WindowDefinition(BaseModel):
     width_m: float = 1.20
     height_m: Optional[float] = 1.20
     orientation: Optional[str] = None
+    wall_axis: Optional[str] = "horizontal"
+    sill_height_m: Optional[float] = 0.90
     is_exterior: bool = True
     verification_status: str = "GEOMETRY_VERIFIED"
 

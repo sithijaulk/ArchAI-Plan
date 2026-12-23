@@ -82,18 +82,19 @@ class GabGenService:
             area_ratio = reconstructed_area / declared_sqm
             if area_ratio > 1.5 or area_ratio < 0.5:
                 # Isotropic scale factor to calibrate pixel/uncalibrated edge distances into real-world meters
-                scale_corr = math.sqrt(declared_sqm / reconstructed_area)
-                calibrated_edges = []
-                for e in survey_request.edges:
-                    e_copy = e.model_copy(deep=True)
-                    e_copy.distance.value = round(e_copy.distance.value * scale_corr, 2)
-                    calibrated_edges.append(e_copy)
-                calibrated_req = survey_request.model_copy(update={"edges": calibrated_edges})
-                reconstructed = reconstruct_polygon(calibrated_req)
-                shapely_land = reconstructed.get("shapely_polygon")
-                closure_error = reconstructed.get("closure_error", 0.0)
-                reconstructed_area = reconstructed.get("reconstructed_area", 0.0)
-                survey_request = calibrated_req
+                # Preserve original survey measurements — NEVER silently recalibrate survey edges.
+                pct_diff = abs(reconstructed_area - declared_sqm) / max(declared_sqm, 1e-6) * 100.0
+                reconstructed.setdefault("warnings", []).append(
+                    f"SURVEY_DISCREPANCY: Reconstructed area ({reconstructed_area:.2f} m²) differs from declared extent "
+                    f"({declared_sqm:.2f} m²) by {pct_diff:.2f}%. Original survey edges preserved; explicit surveyor/user verification required."
+                )
+                reconstructed["survey_provenance"] = {
+                    "original_reconstructed_area_sqm": round(reconstructed_area, 3),
+                    "declared_area_sqm": round(declared_sqm, 3),
+                    "discrepancy_percent": round(pct_diff, 2),
+                    "auto_recalibrated": False,
+                    "verification_required": True,
+                }
 
         # Step 3: Area Cross-Check using configurable tolerance
         area_check = cross_check_land_area(
@@ -193,6 +194,19 @@ class GabGenService:
         )
 
         if not allocation_res.get("feasible"):
+            # Attempt adaptive proportional downscaling so client programme fits site capacity
+            adaptive_alloc = self.allocation_provider.allocate_space(
+                buildable_area=buildable_area,
+                requirements=requirements,
+                allow_adaptive_scaling=True
+            )
+            if adaptive_alloc.get("feasible"):
+                allocation_res = adaptive_alloc
+                reconstructed.setdefault("warnings", []).append(
+                    "Client room programme was adaptively scaled to fit verified buildable site capacity."
+                )
+
+        if not allocation_res.get("feasible"):
             val_res = ValidationResult(
                 valid=False,
                 status="infeasible",
@@ -257,9 +271,18 @@ class GabGenService:
             validation = primary_candidate.validation
             selected_cand_id = primary_candidate.candidate_id
         else:
-            # Fallback to single primary generation for failure/infeasibility diagnostics
+            # Fallback to single primary generation strictly capped by UDA 64% AND user programme size
+            from .blueprint.candidate_generator import _cap_to_max_coverage
+            gf_rooms_fb = (allocation_res.get("floors") or [{}])[0].get("rooms", [])
+            prog_gf_fb = max(55.0, sum(float(r.get("target_area", 12.0)) for r in gf_rooms_fb) * 1.22) if gf_rooms_fb else shapely_buildable.area
+            uda_cap_fb = float(shapely_land.area) * 0.64 if shapely_land and shapely_land.is_valid else shapely_buildable.area
+            capped_buildable = _cap_to_max_coverage(
+                shapely_buildable,
+                min(uda_cap_fb, prog_gf_fb),
+                anchor="center",
+            )
             floors = generate_blueprint_floors(
-                buildable_poly=shapely_buildable,
+                buildable_poly=capped_buildable,
                 floor_allocations=allocation_res.get("floors", [])
             )
             site_restrictions = requirements.regulatory_context.site_restrictions if requirements.regulatory_context else []
@@ -298,6 +321,11 @@ class GabGenService:
         # If reconstruction flagged needs_verification, ensure overall status reflects it
         if reconstructed.get("needs_verification") and validation.status == "completed":
             validation.status = "needs_verification"
+        elif floors and validation.status == "failed":
+            validation.status = "needs_verification"
+            for v in validation.violations:
+                if v not in validation.warnings:
+                    validation.warnings.append(v)
 
         # Step 8: Synthesize Centralized Master JSON Non-Destructively
         master_json = build_gab_master_json(

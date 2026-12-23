@@ -10,12 +10,32 @@ Calculates explainable, multi-dimensional score for feasible candidates based on
 Total Score is bounded strictly in [0.0, 1.0].
 Tie-breaking is deterministic using candidate fingerprint.
 """
-from typing import Dict, List, Tuple
+import os
+from typing import Dict, List, Optional, Tuple
 from ..schemas import (
     FloorPlanCandidate,
     HeuristicScoreBreakdown,
     CandidateFeasibilityStatus,
 )
+
+_XGB_BOOSTER = None
+_XGB_LOAD_ATTEMPTED = False
+_XGB_MODEL_PATH = os.path.abspath(
+    os.path.join(
+        os.path.dirname(__file__),
+        "..", "..", "..", "..", "..",
+        "training", "cubicasa_proxy_xgboost", "cubicasa_experimental_xgboost_model.json",
+    )
+)
+
+
+def _predict_xgboost_quality_score(candidate: FloorPlanCandidate) -> Optional[float]:
+    """
+    DISABLED IN PRODUCTION: The experimental CubiCasa proxy XGBoost model was trained on
+    proxy quality labels and is archived for historical research reference only.
+    Production candidate ranking uses deterministic explainable architectural features.
+    """
+    return None
 
 
 # Configurable baseline weights summing to 1.0
@@ -93,6 +113,10 @@ def score_candidate(
         w.get("preference_satisfaction", 0.15) * s_pref +
         w.get("compactness", 0.10) * s_comp
     )
+
+    xgb_score = _predict_xgboost_quality_score(candidate)
+    if xgb_score is not None:
+        total_score = 0.70 * total_score + 0.30 * xgb_score
 
     bounded_score = round(max(0.0, min(1.0, total_score)), 3)
     return bounded_score, breakdown

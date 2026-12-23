@@ -63,8 +63,24 @@ export const gabGenExtendedApi = {
     return res.data;
   },
 
-  extractSurvey: async (projectId: string, pageNumber: number = 1) => {
-    const res = await apiClient.post(`/projects/${projectId}/gab-gen/extract-survey?page_number=${pageNumber}`);
+  extractSurvey: async (projectId: string, pageNumber: number = 1, scale?: string, targetAreaSqm?: number) => {
+    let url = `/projects/${projectId}/gab-gen/extract-survey?page_number=${pageNumber}`;
+    if (scale) url += `&scale=${encodeURIComponent(scale)}`;
+    if (targetAreaSqm) url += `&target_area_sqm=${targetAreaSqm}`;
+    const res = await apiClient.post(url);
+    return res.data;
+  },
+
+  scanSelectedLot: async (
+    projectId: string,
+    payload: {
+      lot_corners: { x: number; y: number }[];
+      road_edge_index: number;
+      target_area_sqm: number;
+      drawing_scale: string;
+    }
+  ) => {
+    const res = await apiClient.post(`/projects/${projectId}/gab-gen/scan-selected-lot`, payload);
     return res.data;
   },
 
@@ -103,13 +119,33 @@ export const gabGenExtendedApi = {
     return res.data;
   },
 
-  editDoor: async (projectId: string, payload: { door_id: string; target_floor_id: string; position: { x: number; y: number }; width_m?: number }) => {
+  editDoor: async (projectId: string, payload: { door_id: string; target_floor_id: string; position: { x: number; y: number }; width_m?: number; swing_direction?: string }) => {
     const res = await apiClient.post(`/projects/${projectId}/gab-gen/edit-door`, payload);
+    return res.data;
+  },
+
+  addDoor: async (projectId: string, payload: { target_floor_id: string; position: { x: number; y: number }; width_m?: number }) => {
+    const res = await apiClient.post(`/projects/${projectId}/gab-gen/add-door`, payload);
+    return res.data;
+  },
+
+  removeDoor: async (projectId: string, payload: { door_id: string; target_floor_id: string }) => {
+    const res = await apiClient.post(`/projects/${projectId}/gab-gen/remove-door`, payload);
     return res.data;
   },
 
   editWindow: async (projectId: string, payload: { window_id: string; target_floor_id: string; position: { x: number; y: number }; width_m?: number; height_m?: number }) => {
     const res = await apiClient.post(`/projects/${projectId}/gab-gen/edit-window`, payload);
+    return res.data;
+  },
+
+  addWindow: async (projectId: string, payload: { target_floor_id: string; position: { x: number; y: number }; width_m?: number; height_m?: number }) => {
+    const res = await apiClient.post(`/projects/${projectId}/gab-gen/add-window`, payload);
+    return res.data;
+  },
+
+  removeWindow: async (projectId: string, payload: { window_id: string; target_floor_id: string }) => {
+    const res = await apiClient.post(`/projects/${projectId}/gab-gen/remove-window`, payload);
     return res.data;
   },
 

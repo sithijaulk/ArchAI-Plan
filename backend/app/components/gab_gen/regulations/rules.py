@@ -370,3 +370,75 @@ class RegulatoryEngine:
     def get_ventilation_rules(cls, rules: List[RegulatoryRule]) -> List[RegulatoryRule]:
         """Returns light and ventilation ratio rules."""
         return [r for r in rules if r.rule_type == "ventilation_ratio"]
+
+    @classmethod
+    def evaluate_storey_and_area_compliance(
+        cls,
+        requested_storeys: int,
+        land_area_sqm: float,
+        road_width_m: float = 4.5,
+        authority_type: str = "urban_council",
+        max_coverage_pct: float = 65.0,
+    ) -> Dict[str, Any]:
+        """
+        Evaluates whether the user's requested storey_count is permitted under
+        Sri Lanka UDA Planning & Building Regulations (Gazette 2235/54) and
+        computes the recommended total building area (m²).
+        Never silently caps storeys; instead returns an explicit violation alert
+        with the maximum permitted storeys and legal reasoning.
+        """
+        # UDA Gazette 2235/54 residential height / storey limits by road width & plot extent
+        if road_width_m < 3.0 or land_area_sqm < 150.0:
+            max_permitted = 2
+            max_far = 1.5
+            reason = (
+                f"Access road width ({road_width_m:.1f}m) or plot extent ({land_area_sqm:.1f} m²) "
+                "restricts residential development to a maximum of 2 storeys (G+1) under UDA Gazette 2235/54."
+            )
+        elif road_width_m < 6.0 or land_area_sqm < 250.0:
+            max_permitted = 3
+            max_far = 2.0
+            reason = (
+                f"Under UDA Gazette 2235/54 for a {road_width_m:.1f}m access road and {land_area_sqm:.1f} m² plot, "
+                "maximum permitted residential height is 3 storeys (G+2)."
+            )
+        elif road_width_m < 9.0:
+            max_permitted = 4
+            max_far = 2.5
+            reason = (
+                f"Under UDA Gazette 2235/54 for a {road_width_m:.1f}m road, "
+                "standard residential development is permitted up to 4 storeys (G+3)."
+            )
+        else:
+            max_permitted = 6 if "municipal" in str(authority_type).lower() else 5
+            max_far = 3.5
+            reason = (
+                f"Wide road frontage ({road_width_m:.1f}m) permits up to {max_permitted} storeys "
+                "subject to structural & fire clearance."
+            )
+
+        is_permitted = requested_storeys <= max_permitted
+        violation_msg = None
+        if not is_permitted:
+            violation_msg = (
+                f"Requested {requested_storeys} storeys exceeds the maximum permitted {max_permitted} storeys "
+                f"for this land/jurisdiction. {reason}"
+            )
+
+        # Suggested total building area based on coverage & FAR
+        effective_storeys = min(requested_storeys, max_permitted)
+        max_footprint_sqm = land_area_sqm * (max_coverage_pct / 100.0)
+        max_far_area_sqm = land_area_sqm * max_far
+        suggested_total_area = round(min(max_footprint_sqm * effective_storeys * 0.85, max_far_area_sqm), 1)
+
+        return {
+            "requested_storeys": requested_storeys,
+            "max_permitted_storeys": max_permitted,
+            "is_storey_permitted": is_permitted,
+            "storey_violation_message": violation_msg,
+            "max_far": max_far,
+            "max_coverage_pct": max_coverage_pct,
+            "max_footprint_sqm": round(max_footprint_sqm, 1),
+            "suggested_total_building_area_sqm": suggested_total_area,
+            "regulatory_basis": "UDA Planning & Building Regulations (Gazette Extraordinary No. 2235/54)",
+        }

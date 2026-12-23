@@ -185,7 +185,13 @@ def reconstruct_polygon(survey_request: ManualSurveyExtractionRequest) -> Dict[s
 
     try:
         from shapely.validation import make_valid
-        raw_poly = Polygon(raw_polygon_vertices)
+        # Use Bowditch adjusted closed coordinates if traverse had closure error
+        if bowditch_vertices and len(bowditch_vertices) >= 3 and closure_error > 0.05:
+            poly_coords = [(v["x"], v["y"]) for v in bowditch_vertices]
+        else:
+            poly_coords = raw_polygon_vertices
+
+        raw_poly = Polygon(poly_coords)
         if not raw_poly.is_valid:
             fixed_poly = make_valid(raw_poly)
             # If make_valid produced a MultiPolygon or GeometryCollection, take the largest polygon

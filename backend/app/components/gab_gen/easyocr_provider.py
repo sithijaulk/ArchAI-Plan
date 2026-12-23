@@ -57,17 +57,24 @@ class EasyOCRSurveyExtractionProvider(SurveyExtractionProvider):
 
         # 4. Measurement Association
         target_area_sqm = context.get("target_area_sqm")
+        drawing_scale = context.get("drawing_scale")
+        if not drawing_scale and annotations.get("scales"):
+            drawing_scale = annotations["scales"][0]["ratio"]
+
         edges = associate_measurements_to_edges(
             preprocessed.get("lines", []),
             annotations,
-            target_area_sqm=target_area_sqm
+            target_area_sqm=target_area_sqm,
+            parcel_contour=preprocessed.get("parcel_contour"),
+            drawing_scale=drawing_scale
         )
 
         # 5. Orientation, Road front, and Scale inference
         inferred = infer_orientation_and_road(
             annotations,
             edges,
-            north_symbol_candidates=preprocessed.get("north_symbol_candidates")
+            north_symbol_candidates=preprocessed.get("north_symbol_candidates"),
+            lines=preprocessed.get("lines", [])
         )
 
         # Determine verification lifecycle status
@@ -78,6 +85,9 @@ class EasyOCRSurveyExtractionProvider(SurveyExtractionProvider):
             else SurveyVerificationStatus.EXTRACTED_UNVERIFIED
         )
 
+        final_scale = drawing_scale or inferred.get("drawing_scale")
+        final_scale_origin = "context_specified" if context.get("drawing_scale") else ("ocr" if drawing_scale else inferred.get("drawing_scale_origin", "unknown"))
+
         return ManualSurveyExtractionRequest(
             north_angle=inferred.get("north_angle", 0.0),
             reference_edge=edges[0].edge_id if edges else None,
@@ -86,8 +96,8 @@ class EasyOCRSurveyExtractionProvider(SurveyExtractionProvider):
             verified_by_user=False,
             verification_status=lifecycle_status,
             north_angle_origin=inferred.get("north_origin", "default_unknown"),
-            drawing_scale=inferred.get("drawing_scale"),
-            drawing_scale_origin=inferred.get("drawing_scale_origin", "unknown"),
+            drawing_scale=final_scale,
+            drawing_scale_origin=final_scale_origin,
             road_frontage_edge_id=inferred.get("road_edge_id"),
             road_frontage_origin=inferred.get("road_origin", "none"),
             selected_page_number=page_number,

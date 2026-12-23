@@ -123,12 +123,25 @@ def build_gab_master_json(
     """
     Constructs or non-destructively merges GAB-Gen results into Centralized Master JSON.
     """
-    # 1. Non-destructively start from copy of existing Master JSON
+    # 1. Strict Project Isolation — NEVER silently overwrite another project's Master JSON
+    if existing_master_json and existing_master_json.get("project_id"):
+        existing_pid = str(existing_master_json["project_id"])
+        if existing_pid != str(project_id):
+            raise ValueError(
+                f"PROJECT_ISOLATION_VIOLATION: existing_master_json belongs to project '{existing_pid}', "
+                f"cannot merge/overwrite for active project '{project_id}'."
+            )
+
     mj = copy.deepcopy(existing_master_json or {})
 
-    # Top-level identifiers
+    # Top-level immutable project identity + unique UUID4 generation run ID + monotonic revision
+    import uuid
+    from datetime import datetime, timezone
     mj["project_id"] = project_id
     mj["project_name"] = project_name
+    mj["generation_run_id"] = f"RUN_{uuid.uuid4().hex}"
+    mj["project_revision"] = int(mj.get("project_revision", 0)) + 1
+    mj["generation_timestamp"] = datetime.now(timezone.utc).isoformat()
     mj["schema_version"] = mj.get("schema_version") or SCHEMA_VERSION
     mj["units"] = "meters"
 
@@ -167,6 +180,20 @@ def build_gab_master_json(
     }
 
     land_poly_pts = reconstructed_data.get("bowditch_adjusted_vertices") or reconstructed_data.get("vertices", [])
+    # Resolve verified site location — never fabricate static Colombo coordinates
+    req_lat = getattr(requirements, "latitude", None) if requirements else None
+    req_lng = getattr(requirements, "longitude", None) if requirements else None
+    req_city = getattr(requirements, "district", None) or getattr(requirements, "local_authority", None) if requirements else None
+    has_verified_coords = isinstance(req_lat, (int, float)) and isinstance(req_lng, (int, float))
+    resolved_location = {
+        "latitude": float(req_lat) if has_verified_coords else None,
+        "longitude": float(req_lng) if has_verified_coords else None,
+        "timezone": "Asia/Colombo",
+        "city": str(req_city) if req_city else "unknown",
+        "country": "Sri Lanka",
+        "verification_status": "USER_VERIFIED" if has_verified_coords else "UNKNOWN_LOCATION",
+    }
+
     mj["land_boundary_polygon"] = land_poly_pts
     mj["land_info"] = {
         "land_boundary_polygon": land_poly_pts,
@@ -179,27 +206,22 @@ def build_gab_master_json(
         "declared_area": validation.declared_area_sqm or 0.0,
         "perimeter": reconstructed_data.get("perimeter", 0.0),
         "coordinate_origin": reconstructed_data.get("coordinate_origin", "P0 local"),
-        "location": {
-            "latitude": 6.9271,
-            "longitude": 79.8612,
-            "timezone": "Asia/Colombo",
-            "city": "Colombo",
-            "country": "Sri Lanka"
-        }
+        "location": resolved_location,
     }
-    mj["location"] = {
-        "latitude": 6.9271,
-        "longitude": 79.8612,
-        "timezone": "Asia/Colombo",
-        "city": "Colombo",
-        "country": "Sri Lanka"
-    }
+    mj["location"] = resolved_location
 
     mj["geometry_validation"] = {
         "valid": reconstructed_data.get("is_valid", False),
         "closure_error": reconstructed_data.get("closure_error", 0.0),
         "relative_error": reconstructed_data.get("relative_error", 0.0),
         "warnings": reconstructed_data.get("warnings", [])
+    }
+
+    from ..model_runtime.siteformer import SiteFormerRuntime
+    mj["model_provenance"] = {
+        "authoritative_model": "GABGEN-SiteFormer",
+        "siteformer": SiteFormerRuntime.get_status(),
+        "structural_verification_status": "REQUIRES_STRUCTURAL_REVIEW",
     }
 
     # Enhanced Regulatory Provenance in Master JSON

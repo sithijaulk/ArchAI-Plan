@@ -51,8 +51,56 @@ def generate_multi_candidates(
     requested_count = cfg.requested_candidate_count
     max_attempts = cfg.max_generation_attempts
 
-    # Step 1: Generate Footprint Variants
-    footprint_variants = generate_footprint_variants(shapely_buildable, max_variants=4)
+    # Resolve exact statutory Max Site Coverage & UDA/Non-UDA status from selected Authority + Map Pin
+    la_type = (
+        str(getattr(requirements.regulatory_context, "local_authority_type", "") or "").lower()
+        if requirements.regulatory_context
+        else ""
+    )
+    la_name = (
+        str(getattr(requirements.regulatory_context, "local_authority_name", "") or "").lower()
+        if requirements.regulatory_context
+        else ""
+    )
+    jurisdiction_id = (
+        str(getattr(requirements.regulatory_context, "jurisdiction_id", "") or "").lower()
+        if requirements.regulatory_context
+        else "sri_lanka_uda_standard"
+    )
+    uda_declared = getattr(requirements.regulatory_context, "uda_declared_area", None) if requirements.regulatory_context else None
+    if uda_declared is False or ("pradeshiya" in la_type and ("seethawaka" in la_name or "homagama" in la_name)):
+        # Non-UDA Declared Area: Local Authority By-Laws Only (no UDA Gazette override)
+        statutory_cap = 0.58 if "pradeshiya" in la_type else 0.60
+    elif "pradeshiya" in la_type:
+        statutory_cap = 0.59  # UDA + Pradeshiya Sabha residential green-belt cap (<= 60%)
+    elif "urban" in la_type:
+        statutory_cap = 0.61  # UDA + Urban Council residential cap (<= 62%)
+    elif "colombo" in jurisdiction_id or "municipal" in la_type:
+        statutory_cap = 0.64  # UDA Gazette 2235/54 + Municipal Council cap (<= 65%)
+    else:
+        statutory_cap = 0.64  # UDA Standard Gazette 2235/54 cap (<= 65%)
+
+    # Compute program-proportional Ground Floor target area so large plots (e.g. 40p / 1 acre)
+    # generate a realistic architect-sized residence instead of stretching rooms across the whole estate!
+    base_floor_allocs = allocation_res.get("floors", [])
+    gf_rooms = base_floor_allocs[0].get("rooms", []) if base_floor_allocs else []
+    program_gf_raw = sum(float(r.get("target_area", 12.0)) for r in gf_rooms)
+    # Add 22% architectural circulation + wall thickness allowance (min 55 m²)
+    program_gf_target = max(55.0, program_gf_raw * 1.22) if program_gf_raw > 0 else float(shapely_buildable.area)
+
+    land_area_val = float(shapely_land.area) if shapely_land and shapely_land.is_valid else float(shapely_buildable.area)
+    uda_max_footprint = min(float(shapely_buildable.area), land_area_val * statutory_cap)
+    # Cap footprint to BOTH UDA statutory max coverage AND realistic user-programme size!
+    architectural_footprint_cap = min(uda_max_footprint, program_gf_target)
+    effective_coverage_ratio = min(statutory_cap, architectural_footprint_cap / max(1.0, land_area_val))
+
+    # Step 1: Generate Creative Multi-Topology Siting Footprint Variants (Centered, Front/Rear Garden, L-Wing, U-Courtyard)
+    footprint_variants = generate_footprint_variants(
+        shapely_buildable,
+        max_variants=5,
+        land_area=land_area_val,
+        max_coverage_ratio=effective_coverage_ratio,
+    )
 
     # Step 2: Define systematic architectural variation strategies
     # Bounded exploration matrix: footprint x room_order x slice_mode x stair_corner
@@ -61,8 +109,8 @@ def generate_multi_candidates(
         {"name": "compact_zoning", "footprint_idx": 1 if len(footprint_variants) > 1 else 0, "slice_mode": "x_first", "stair": "south_east", "reverse": False},
         {"name": "rear_private_cluster", "footprint_idx": 0, "slice_mode": "y_first", "stair": "south_west", "reverse": True},
         {"name": "winged_courtyard", "footprint_idx": 2 if len(footprint_variants) > 2 else 0, "slice_mode": "auto", "stair": "north_west", "reverse": False},
-        {"name": "frontage_oriented", "footprint_idx": 3 if len(footprint_variants) > 3 else (1 if len(footprint_variants) > 1 else 0), "slice_mode": "x_first", "stair": "south_west", "reverse": True},
-        {"name": "alternative_linear_circulation", "footprint_idx": 0, "slice_mode": "y_first", "stair": "south_east", "reverse": False},
+        {"name": "l_wing_cross_vent", "footprint_idx": 3 if len(footprint_variants) > 3 else (1 if len(footprint_variants) > 1 else 0), "slice_mode": "x_first", "stair": "south_west", "reverse": True},
+        {"name": "u_courtyard_tropical", "footprint_idx": 4 if len(footprint_variants) > 4 else 0, "slice_mode": "auto", "stair": "south_east", "reverse": False},
     ]
 
     all_generated: List[FloorPlanCandidate] = []

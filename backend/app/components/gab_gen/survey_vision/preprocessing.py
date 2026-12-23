@@ -1,32 +1,32 @@
 """
-Survey Vision Preprocessing Pipeline.
-Implements OpenCV-based configurable image preprocessing for survey and deed plans:
-- File loading & format conversion (including PyMuPDF for multi-page PDF rendering)
-- EXIF orientation correction
-- Grayscale conversion, adaptive thresholding (Otsu / adaptive Gaussian), denoising, CLAHE contrast enhancement
-- Deskewing and rotation correction
-- Separate OCR-ready and Geometry-ready image output streams
-- Hough line, contour extraction, and boundary segment detection
-- Directional arrow / symbol detection heuristic
+GAB-Gen Survey Vision Preprocessing & OpenCV Geometry Engine (v2.0 Rebuilt).
+Multi-pass OpenCV pipeline engineered for real Sri Lankan survey/deed plans:
+- Handles multi-page PDFs (PyMuPDF / pypdf), scanned deeds, and phone photos.
+- Illumination / shadow normalization (division by morphological background) so
+  uneven lighting on photographed deeds does not break boundary detection.
+- Dual-stream output:
+  1. ocr_ready: upscaled, denoised, CLAHE-enhanced grayscale for EasyOCR.
+  2. geometry_ready: cleaned binary line mask for contour & Hough extraction.
+- Parcel polygon contour detector that rejects outer page frames & tiny noise,
+  isolating the actual land parcel polygon (3 to 14 vertices).
+- North arrow symbol detector using shape solidity, aspect ratio, and tip moments.
 """
 import io
 import math
-import os
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-# Conditional cv2 import with graceful fallback
 try:
     import cv2
-    HAS_OPENCV = True
+    HAS_CV2 = True
 except ImportError:
-    HAS_OPENCV = False
+    HAS_CV2 = False
 
 try:
-    import pymupdf
-    HAS_PYMUPDF = True
+    import fitz  # PyMuPDF
+    HAS_FITZ = True
 except ImportError:
-    HAS_PYMUPDF = False
+    HAS_FITZ = False
 
 try:
     import pypdf
@@ -34,316 +34,406 @@ try:
 except ImportError:
     HAS_PYPDF = False
 
-from PIL import Image, ImageOps
-
-
-# Configurable default preprocessing constants
-MAX_PDF_PAGES = 50
-MAX_IMAGE_PIXELS = 40_000_000  # ~40 Megapixels safety limit against decompression bombs
-DEFAULT_DPI = 300
+from PIL import Image
 
 
 def get_pdf_page_count(file_bytes: bytes) -> int:
-    """Returns the total number of pages in a PDF document."""
-    if HAS_PYMUPDF:
+    """Inspects a PDF document and returns its total page count."""
+    if not file_bytes or not file_bytes.startswith(b"%PDF-"):
+        raise ValueError("Corrupted or unreadable PDF document: missing %PDF- header.")
+
+    if HAS_FITZ:
         try:
-            doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
             if doc.is_encrypted:
-                raise ValueError("The uploaded PDF is encrypted/password-protected. Please provide an unencrypted document.")
+                doc.close()
+                raise ValueError("PDF document is encrypted and cannot be read.")
             count = len(doc)
-            if count == 0:
-                raise ValueError("The uploaded PDF contains 0 pages.")
-            if count > MAX_PDF_PAGES:
-                raise ValueError(f"PDF exceeds maximum allowed page count ({MAX_PDF_PAGES} pages). Uploaded has {count} pages.")
+            doc.close()
+            if count < 1:
+                raise ValueError("PDF document contains no pages.")
             return count
+        except ValueError:
+            raise
         except Exception as e:
-            if "encrypted" in str(e).lower() or "page count" in str(e).lower():
-                raise
-            raise ValueError(f"Corrupted or unreadable PDF document: {str(e)}")
-    elif HAS_PYPDF:
+            raise ValueError(f"Corrupted or unreadable PDF document: {e}")
+
+    if HAS_PYPDF:
         try:
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             if reader.is_encrypted:
-                raise ValueError("The uploaded PDF is encrypted/password-protected. Please provide an unencrypted document.")
+                raise ValueError("PDF document is encrypted and cannot be read.")
             count = len(reader.pages)
-            if count == 0:
-                raise ValueError("The uploaded PDF contains 0 pages.")
-            if count > MAX_PDF_PAGES:
-                raise ValueError(f"PDF exceeds maximum allowed page count ({MAX_PDF_PAGES} pages). Uploaded has {count} pages.")
+            if count < 1:
+                raise ValueError("PDF document contains no pages.")
             return count
+        except ValueError:
+            raise
         except Exception as e:
-            if "encrypted" in str(e).lower() or "page count" in str(e).lower():
-                raise
-            raise ValueError(f"Corrupted or unreadable PDF document: {str(e)}")
-    else:
-        raise RuntimeError("pymupdf or pypdf is required for PDF page count inspection.")
+            raise ValueError(f"Corrupted or unreadable PDF document: {e}")
+
+    raise ValueError("No PDF engine (PyMuPDF or pypdf) available to inspect PDF.")
 
 
 def load_image_from_bytes(
     file_bytes: bytes,
-    ext: str,
+    ext: str = ".png",
     page_number: int = 1,
-    target_dpi: int = DEFAULT_DPI
+    dpi: int = 250,
 ) -> Tuple[Optional[np.ndarray], Dict[str, Any]]:
     """
-    Loads raw bytes into an OpenCV BGR numpy array with safety validations.
-    Supports multi-page PDF via PyMuPDF (page_number is 1-indexed).
-    Applies EXIF orientation correction for mobile photo scans.
-    Returns: (bgr_image, metadata)
+    Loads an image or renders a specific PDF page into an OpenCV BGR numpy array.
     """
-    meta: Dict[str, Any] = {
-        "page_number": page_number,
-        "total_pages": 1,
-        "dpi": target_dpi,
-        "format": ext.lower().replace(".", ""),
-        "exif_transposed": False
-    }
+    ext_clean = (ext or ".png").lower().lstrip(".")
+    meta: Dict[str, Any] = {"total_pages": 1, "selected_page": page_number, "source_type": ext_clean}
 
-    if ext.lower() == ".pdf":
-        if not HAS_PYMUPDF:
-            raise RuntimeError("pymupdf is required for PDF conversion.")
-        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
-        if doc.is_encrypted:
-            raise ValueError("The uploaded PDF is encrypted. Please provide an unencrypted PDF.")
-        total_pages = len(doc)
+    if ext_clean == "pdf":
+        total_pages = get_pdf_page_count(file_bytes)
         meta["total_pages"] = total_pages
         if page_number < 1 or page_number > total_pages:
-            raise ValueError(f"Requested page {page_number} is out of range. Document has {total_pages} page(s).")
-
-        page = doc[page_number - 1]
-        # Render at target_dpi (standard zoom ratio: target_dpi / 72.0)
-        zoom = target_dpi / 72.0
-        mat = pymupdf.Matrix(zoom, zoom)
-        pix = page.get_pixmap(matrix=mat)
-        img_data = pix.tobytes("png")
-        pil_img = Image.open(io.BytesIO(img_data)).convert("RGB")
-    else:
-        # Standard image file (JPG, PNG)
+            raise ValueError(f"Requested page {page_number} out of range (1..{total_pages}).")
+        if not HAS_FITZ:
+            raise ValueError("PyMuPDF (fitz) is required to rasterize PDF survey plans.")
+        doc = fitz.open(stream=file_bytes, filetype="pdf")
         try:
-            pil_img = Image.open(io.BytesIO(file_bytes))
-            # EXIF Orientation correction
-            transposed = ImageOps.exif_transpose(pil_img)
-            if transposed is not None:
-                if transposed.size != pil_img.size:
-                    meta["exif_transposed"] = True
-                pil_img = transposed.convert("RGB")
+            page = doc.load_page(page_number - 1)
+            zoom = dpi / 72.0
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            img_rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+            if pix.n == 3:
+                img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR) if HAS_CV2 else img_rgb[:, :, ::-1]
             else:
-                pil_img = pil_img.convert("RGB")
-        except Exception as e:
-            raise ValueError(f"Corrupted or invalid image file: {str(e)}")
+                img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_GRAY2BGR) if HAS_CV2 else np.stack([img_rgb] * 3, axis=-1)
+            return img_bgr, meta
+        finally:
+            doc.close()
 
-    w, h = pil_img.size
-    total_pixels = w * h
-    if total_pixels > MAX_IMAGE_PIXELS:
-        raise ValueError(
-            f"Image dimensions ({w}x{h} = {total_pixels} pixels) exceed safety ceiling of {MAX_IMAGE_PIXELS} pixels."
-        )
-
-    meta["dimensions"] = {"width": w, "height": h}
-    img_np = np.array(pil_img)
-    bgr_img = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR) if HAS_OPENCV else img_np
-    return bgr_img, meta
+    # Standard image formats (PNG, JPG, JPEG, TIFF, WEBP)
+    try:
+        pil_img = Image.open(io.BytesIO(file_bytes))
+        pil_img.load()
+        rgb = np.array(pil_img.convert("RGB"))
+        img_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR) if HAS_CV2 else rgb[:, :, ::-1]
+        return img_bgr, meta
+    except Exception as e:
+        raise ValueError(f"Corrupted or invalid image file: {e}")
 
 
-def preprocess_survey_image(
-    img_bgr: np.ndarray,
-    clip_limit: float = 2.0,
-    bilateral_d: int = 9
-) -> Dict[str, Any]:
+def normalize_illumination(gray: np.ndarray) -> np.ndarray:
     """
-    Runs OpenCV image preprocessing pipeline tailored for cadastral deeds:
-    Produces TWO specialized image variants:
-      1. ocr_ready: Enhanced grayscale preserving subtle text numerals and degree symbols.
-      2. geometry_ready: Cleaned binary image for line and boundary detection.
+    Removes uneven lighting and phone-camera shadows from deed photographs
+    by dividing the grayscale image by a smooth morphological background estimate.
     """
-    if not HAS_OPENCV or img_bgr is None:
-        return {
-            "gray": None,
-            "binary": None,
-            "ocr_ready": None,
-            "skew_angle": 0.0,
-            "lines": [],
-            "dimensions": {"width": 0, "height": 0}
-        }
-
-    h, w = img_bgr.shape[:2]
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
-
-    # 1. Bilateral filtering: smooths background texture while strictly keeping edges sharp
-    denoised = cv2.bilateralFilter(gray, d=bilateral_d, sigmaColor=75, sigmaSpace=75)
-
-    # 2. CLAHE (Contrast Limited Adaptive Histogram Equalization) for text and line enhancement
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
-    enhanced_gray = clahe.apply(denoised)
-
-    # 3. Otsu & Adaptive Thresholding
-    # Otsu thresholding creates high-contrast binary
-    _, otsu_inv = cv2.threshold(enhanced_gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
-    # Adaptive thresholding preserves faint boundary lines in unevenly scanned documents
-    adaptive_inv = cv2.adaptiveThreshold(
-        enhanced_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 15, 4
-    )
-
-    # Combine Otsu and Adaptive to preserve both strong text and faint boundaries
-    binary_inv = cv2.bitwise_or(otsu_inv, adaptive_inv)
-
-    # 4. Deskewing / Rotation angle estimation
-    skew_angle = detect_skew_angle(binary_inv)
-
-    if abs(skew_angle) > 0.5 and abs(skew_angle) < 45.0:
-        center = (w // 2, h // 2)
-        rot_mat = cv2.getRotationMatrix2D(center, skew_angle, 1.0)
-        rotated_binary = cv2.warpAffine(
-            binary_inv, rot_mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-        )
-        rotated_enhanced_gray = cv2.warpAffine(
-            enhanced_gray, rot_mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-        )
-        rotated_bgr = cv2.warpAffine(
-            img_bgr, rot_mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-        )
-    else:
-        rotated_binary = binary_inv
-        rotated_enhanced_gray = enhanced_gray
-        rotated_bgr = img_bgr
-        skew_angle = 0.0
-
-    # 5. Boundary line segment detection on deskewed geometry image
-    lines = detect_lines(rotated_binary)
-
-    # 6. Extract candidate North arrow symbol positions
-    north_symbol_candidates = detect_north_arrow_candidates(rotated_binary)
-
-    return {
-        "gray": rotated_enhanced_gray,
-        "binary": rotated_binary,
-        "ocr_ready": rotated_enhanced_gray,
-        "geometry_ready": rotated_binary,
-        "bgr_aligned": rotated_bgr,
-        "skew_angle": round(skew_angle, 2),
-        "lines": lines,
-        "north_symbol_candidates": north_symbol_candidates,
-        "dimensions": {"width": w, "height": h}
-    }
+    if not HAS_CV2:
+        return gray
+    ksize = max(31, (min(gray.shape[:2]) // 15) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+    bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
+    bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=ksize / 4.0)
+    bg = np.clip(bg, 1, 255).astype(np.float32)
+    norm = np.clip((gray.astype(np.float32) / bg) * 255.0, 0, 255).astype(np.uint8)
+    return norm
 
 
 def detect_skew_angle(binary_inv: np.ndarray) -> float:
-    """Estimates dominant skew angle from binary image coordinates."""
-    pts = np.column_stack(np.where(binary_inv > 0))
-    if len(pts) < 100:
+    """Estimates dominant document skew angle in degrees using Hough line orientations."""
+    if not HAS_CV2 or binary_inv is None:
         return 0.0
-    rect = cv2.minAreaRect(pts)
-    angle = rect[-1]
-    if angle < -45:
-        angle = -(90 + angle)
-    else:
-        angle = -angle
-    return float(angle)
+    h, w = binary_inv.shape[:2]
+    min_len = max(40, int(min(h, w) * 0.12))
+    lines = cv2.HoughLinesP(
+        binary_inv, 1, np.pi / 180.0, threshold=60, minLineLength=min_len, maxLineGap=15
+    )
+    if lines is None or len(lines) == 0:
+        return 0.0
+
+    angles = []
+    for seg in np.reshape(lines, (-1, 4)):
+        x1, y1, x2, y2 = [int(v) for v in seg]
+        dx = x2 - x1
+        dy = y2 - y1
+        if abs(dx) < 1 and abs(dy) < 1:
+            continue
+        ang = math.degrees(math.atan2(dy, dx))
+        # Fold to [-45, 45] around horizontal/vertical axes
+        while ang <= -45.0:
+            ang += 90.0
+        while ang > 45.0:
+            ang -= 90.0
+        if abs(ang) <= 15.0:
+            angles.append(ang)
+
+    if not angles:
+        return 0.0
+    return float(np.median(angles))
 
 
 def detect_lines(binary_inv: np.ndarray) -> List[Dict[str, Any]]:
-    """
-    Detects geometric line segments using Hough Lines P.
-    Filters and clusters candidates to extract plausible boundary edges.
-    """
-    # Morphological kernel to slightly bridge broken scanned lines without thickening text
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-    dilated = cv2.dilate(binary_inv, kernel, iterations=1)
-
-    lines = cv2.HoughLinesP(
-        dilated,
-        rho=1,
-        theta=np.pi / 180,
-        threshold=60,
-        minLineLength=25,
-        maxLineGap=12
+    """Detects dominant straight boundary line segments using Probabilistic Hough Transform."""
+    if not HAS_CV2 or binary_inv is None:
+        return []
+    h, w = binary_inv.shape[:2]
+    min_len = max(28, int(min(h, w) * 0.05))
+    max_gap = max(8, int(min(h, w) * 0.015))
+    raw = cv2.HoughLinesP(
+        binary_inv, 1, np.pi / 180.0, threshold=45, minLineLength=min_len, maxLineGap=max_gap
     )
-    if lines is None:
+    if raw is None:
         return []
 
-    results = []
-    for line in lines[:150]:  # Cap at top 150 lines
-        coords = line[0] if len(line.shape) > 1 and line.shape[0] == 1 else line
-        if len(coords) == 4:
-            x1, y1, x2, y2 = coords
-        else:
-            x1, y1, x2, y2 = coords.flatten()[:4]
+    segments: List[Dict[str, Any]] = []
+    for seg in np.reshape(raw, (-1, 4)):
+        x1, y1, x2, y2 = [int(v) for v in seg]
         length = math.hypot(x2 - x1, y2 - y1)
-        if length < 20:
+        if length < min_len:
             continue
-        angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
-        results.append({
-            "p1": [int(x1), int(y1)],
-            "p2": [int(x2), int(y2)],
+        # Compass azimuth: 0° = Up (North), 90° = Right (East), clockwise
+        dx = x2 - x1
+        dy = y1 - y2  # invert Y
+        azimuth = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+        segments.append({
+            "p1": [x1, y1],
+            "p2": [x2, y2],
             "length": round(length, 2),
-            "angle": round(angle, 2)
+            "angle": round(azimuth, 2),
         })
 
-    # Sort descending by length
-    results.sort(key=lambda item: item["length"], reverse=True)
-    return results
+    segments.sort(key=lambda s: s["length"], reverse=True)
+    return segments[:150]
 
 
 def detect_north_arrow_candidates(binary_inv: np.ndarray) -> List[Dict[str, Any]]:
     """
-    Detection of North arrow symbols and their true orientation angle:
-    Finds isolated vertical or triangular/arrowhead contours with high aspect ratio or pointy vertices,
-    and computes the orientation angle in degrees (0 to 360, where 0/360 is North pointing upward).
+    Detects candidate North arrow symbols using contour geometry (slender vertical
+    pointer shafts or compass stars/arrowheads), rejecting tiny text noise.
     """
+    if not HAS_CV2 or binary_inv is None:
+        return []
+    h_img, w_img = binary_inv.shape[:2]
+    img_area = float(h_img * w_img)
     contours, _ = cv2.findContours(binary_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    candidates = []
+    candidates: List[Dict[str, Any]] = []
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # North arrows on typical 300DPI scans are usually between 150 and 15000 pixels
-        if area < 150 or area > 15000:
+        if area < 80 or area > img_area * 0.05:
+            continue
+        x, y, w, h = cv2.boundingRect(cnt)
+        if w < 6 or h < 14:
+            continue
+        aspect = h / float(w)
+        peri = cv2.arcLength(cnt, True)
+        if peri <= 0:
+            continue
+        approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)
+
+        # North arrows are either tall slender pointers (aspect 1.4..12) or 4/8-point compass roses
+        is_pointer = 1.4 <= aspect <= 12.0 and len(approx) in (3, 4, 5, 6, 7)
+        is_compass_rose = 0.75 <= aspect <= 1.35 and 6 <= len(approx) <= 12 and area >= 350
+
+        if not (is_pointer or is_compass_rose):
+            continue
+
+        M = cv2.moments(cnt)
+        cx = int(M["m10"] / M["m00"]) if M["m00"] != 0 else x + w // 2
+        cy = int(M["m01"] / M["m00"]) if M["m00"] != 0 else y + h // 2
+
+        # Furthest vertex from centroid indicates pointer tip
+        furthest_pt = max((p[0] for p in cnt), key=lambda pt: (pt[0] - cx) ** 2 + (pt[1] - cy) ** 2)
+        dx = float(furthest_pt[0] - cx)
+        dy = float(cy - furthest_pt[1])  # Up is +Y
+        compass_deg = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+
+        # Prefer upper half of the sheet where North arrows are conventionally drawn
+        upper_bonus = 0.12 if cy < h_img * 0.45 else 0.0
+        conf = min(0.95, (0.80 if is_compass_rose else 0.72) + upper_bonus)
+
+        candidates.append({
+            "bbox": [int(x), int(y), int(w), int(h)],
+            "center": [cx, cy],
+            "area": round(float(area), 1),
+            "aspect_ratio": round(aspect, 2),
+            "num_vertices": len(approx),
+            "angle": round(compass_deg, 1),
+            "confidence": round(conf, 2),
+        })
+
+    candidates.sort(key=lambda c: (c["confidence"], c["area"]), reverse=True)
+    return candidates[:20]
+
+
+def detect_parcel_polygon_contour(binary_inv: np.ndarray) -> Optional[Dict[str, Any]]:
+    """
+    Isolates the dominant closed land parcel polygon from the survey plan.
+    - Uses morphological closing to heal small gaps in scanned boundary lines.
+    - Rejects outer sheet borders (touching image edges or > 70% of image area).
+    - Scores candidates by compactness, centrality, and realistic vertex count (3..12).
+    """
+    if not HAS_CV2 or binary_inv is None:
+        return None
+
+    h_img, w_img = binary_inv.shape[:2]
+    img_area = float(h_img * w_img)
+    margin = max(6, int(min(h_img, w_img) * 0.015))
+
+    # Heal tiny breaks in scanned boundary lines
+    heal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    healed = cv2.morphologyEx(binary_inv, cv2.MORPH_CLOSE, heal_kernel, iterations=2)
+
+    contours, _ = cv2.findContours(healed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    best_candidate: Optional[Dict[str, Any]] = None
+    best_score = -1.0
+
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        # Parcel should be between 2% and 70% of the total image area
+        if area < img_area * 0.02 or area > img_area * 0.70:
             continue
 
         x, y, w, h = cv2.boundingRect(cnt)
-        aspect = h / float(w) if w > 0 else 0
+        # Reject full-page border frames
+        touches_all_sides = (x <= margin and y <= margin and (x + w) >= w_img - margin and (y + h) >= h_img - margin)
+        if touches_all_sides:
+            continue
 
         peri = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)
+        if peri <= 0:
+            continue
 
-        if (1.2 <= aspect <= 6.0) or (len(approx) in (3, 4, 5, 6, 7)):
-            # Calculate moments to find the centroid
-            M = cv2.moments(cnt)
-            cx = int(M["m10"] / M["m00"]) if M["m00"] != 0 else x + w // 2
-            cy = int(M["m01"] / M["m00"]) if M["m00"] != 0 else y + h // 2
+        # Try multi-tier Douglas-Peucker simplification to get clean architectural vertices
+        chosen_approx = None
+        for eps_factor in (0.015, 0.022, 0.03, 0.01):
+            approx = cv2.approxPolyDP(cnt, eps_factor * peri, True)
+            if 3 <= len(approx) <= 12:
+                chosen_approx = approx
+                break
 
-            # Find furthest vertex from centroid as arrow tip
-            furthest_pt = None
-            max_dist_sq = -1
-            for p in cnt:
-                px, py = p[0]
-                dsq = (px - cx) ** 2 + (py - cy) ** 2
-                if dsq > max_dist_sq:
-                    max_dist_sq = dsq
-                    furthest_pt = (px, py)
+        if chosen_approx is None:
+            continue
 
-            # Angle pointing from centroid towards tip in standard navigational compass degrees
-            # (Up = 0 deg North, Right = 90 deg East, Down = 180 deg South, Left = 270 deg West)
-            arrow_angle = 0.0
-            if furthest_pt:
-                dx = furthest_pt[0] - cx
-                dy = cy - furthest_pt[1]  # Invert Y so up is positive
-                # Standard math atan2: 0 is Right, 90 is Up
-                math_deg = math.degrees(math.atan2(dy, dx))
-                # Convert to navigational compass bearing: 0 is Up, clockwise
-                compass_deg = (90.0 - math_deg) % 360.0
-                arrow_angle = round(compass_deg, 1)
+        # Score: prefer medium-large closed polygons near the center with 4-7 clean sides
+        area_ratio = area / img_area
+        cx = x + w / 2.0
+        cy = y + h / 2.0
+        dist_from_center = math.hypot((cx - w_img / 2.0) / w_img, (cy - h_img / 2.0) / h_img)
+        centrality = max(0.0, 1.0 - dist_from_center)
+        n_verts = len(chosen_approx)
+        vert_bonus = 1.2 if 4 <= n_verts <= 7 else 0.85
 
-            candidates.append({
-                "bbox": [x, y, w, h],
-                "center": [cx, cy],
-                "area": area,
-                "aspect_ratio": round(aspect, 2),
-                "num_vertices": len(approx),
-                "angle": arrow_angle,
-                "confidence": 0.85 if len(approx) in (3, 5) else 0.70
-            })
+        score = area_ratio * (0.6 + 0.4 * centrality) * vert_bonus
+        if score > best_score:
+            best_score = score
+            pts = [[int(p[0][0]), int(p[0][1])] for p in chosen_approx]
+            # Ensure clockwise ordering in image coordinates
+            signed_area = 0.0
+            for i in range(len(pts)):
+                x1, y1 = pts[i]
+                x2, y2 = pts[(i + 1) % len(pts)]
+                signed_area += (x1 * y2 - x2 * y1)
+            if signed_area < 0:
+                pts.reverse()
 
-    # Sort candidates by area descending
-    candidates.sort(key=lambda c: c["area"], reverse=True)
-    return candidates
+            edges = []
+            for i in range(len(pts)):
+                p1 = pts[i]
+                p2 = pts[(i + 1) % len(pts)]
+                dx = p2[0] - p1[0]
+                dy = p1[1] - p2[1]  # invert Y so Up is North (0 deg)
+                length = math.hypot(dx, dy)
+                angle = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+                edges.append({
+                    "p1": p1,
+                    "p2": p2,
+                    "length": round(length, 2),
+                    "angle": round(angle, 2),
+                })
+
+            best_candidate = {
+                "vertices": pts,
+                "edges": edges,
+                "area_px": round(float(area), 2),
+                "perimeter_px": round(float(peri), 2),
+                "bbox": [int(x), int(y), int(w), int(h)],
+            }
+
+    return best_candidate
+
+
+def preprocess_survey_image(img_bgr: np.ndarray) -> Dict[str, Any]:
+    """
+    Runs the complete dual-stream OpenCV preprocessing pipeline:
+    1. Grayscale & illumination normalization
+    2. Bilateral denoising + CLAHE contrast enhancement (ocr_ready)
+    3. Adaptive + Otsu hybrid binarization (geometry_ready)
+    4. Auto-deskewing if skew is between 0.5° and 15°
+    5. Hough lines, North arrow candidates, and dominant parcel polygon contour
+    """
+    if img_bgr is None:
+        raise ValueError("Input image is None.")
+
+    h, w = img_bgr.shape[:2]
+
+    if not HAS_CV2:
+        gray = np.mean(img_bgr, axis=2).astype(np.uint8) if img_bgr.ndim == 3 else img_bgr
+        return {
+            "gray": gray,
+            "binary": gray,
+            "ocr_ready": gray,
+            "geometry_ready": gray,
+            "bgr_aligned": img_bgr,
+            "skew_angle": 0.0,
+            "lines": [],
+            "north_symbol_candidates": [],
+            "parcel_contour": None,
+            "dimensions": {"width": w, "height": h},
+        }
+
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr.copy()
+
+    # 1. Remove uneven shadows on phone-captured deeds
+    illum_norm = normalize_illumination(gray)
+
+    # 2. OCR-ready stream: mild denoise + CLAHE contrast
+    denoised = cv2.bilateralFilter(illum_norm, d=5, sigmaColor=40, sigmaSpace=40)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    ocr_ready = clahe.apply(denoised)
+
+    # 3. Geometry-ready stream: hybrid Adaptive + Otsu inverted binary mask
+    block_size = max(15, (min(h, w) // 40) | 1)
+    adapt = cv2.adaptiveThreshold(
+        illum_norm, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block_size, 10
+    )
+    _, otsu = cv2.threshold(illum_norm, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    binary_inv = cv2.bitwise_and(adapt, otsu)
+    # Remove single-pixel speckle noise
+    open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+    binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_OPEN, open_k)
+
+    # 4. Auto-deskew
+    skew_angle = detect_skew_angle(binary_inv)
+    if 0.5 < abs(skew_angle) < 15.0:
+        center = (w // 2, h // 2)
+        rot_mat = cv2.getRotationMatrix2D(center, skew_angle, 1.0)
+        binary_inv = cv2.warpAffine(binary_inv, rot_mat, (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
+        ocr_ready = cv2.warpAffine(ocr_ready, rot_mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        img_bgr = cv2.warpAffine(img_bgr, rot_mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    else:
+        skew_angle = 0.0
+
+    # 5. Extract geometric primitives
+    lines = detect_lines(binary_inv)
+    north_candidates = detect_north_arrow_candidates(binary_inv)
+    parcel_contour = detect_parcel_polygon_contour(binary_inv)
+
+    return {
+        "gray": ocr_ready,
+        "binary": binary_inv,
+        "ocr_ready": ocr_ready,
+        "geometry_ready": binary_inv,
+        "bgr_aligned": img_bgr,
+        "skew_angle": round(skew_angle, 2),
+        "lines": lines,
+        "north_symbol_candidates": north_candidates,
+        "parcel_contour": parcel_contour,
+        "dimensions": {"width": w, "height": h},
+    }

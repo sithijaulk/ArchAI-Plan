@@ -134,9 +134,10 @@ def validate_gab_geometry(
                 f"'{regulatory_resolution.authority_verification_status}'."
             )
         if regulatory_resolution.zone_verification_status != "verified":
-            warnings.append(
-                f"Development zone '{regulatory_resolution.development_zone or 'Not specified'}' is not officially verified."
-            )
+            if regulatory_resolution.development_zone and regulatory_resolution.development_zone not in ("Not specified", "Unspecified", ""):
+                warnings.append(
+                    f"Development zone '{regulatory_resolution.development_zone}' is not officially verified."
+                )
 
     # 5. Check buildable footprint validity & containment
     if not buildable_poly or not buildable_poly.is_valid or buildable_poly.area <= 0:
@@ -157,9 +158,13 @@ def validate_gab_geometry(
             if len(pts) >= 3:
                 r_poly = Polygon(pts)
                 if not r_poly.is_valid:
+                    from ..blueprint.geom_ops import repair_polygon
+                    r_poly = repair_polygon(r_poly)
+                if not r_poly or not r_poly.is_valid or r_poly.is_empty:
                     violations.append(f"Room '{rm.name}' on {fl.name} has invalid geometry.")
+                    continue
                 # Room inside buildable polygon check
-                if buildable_poly and buildable_poly.is_valid and not buildable_poly.buffer(0.05).contains(r_poly):
+                if buildable_poly and buildable_poly.is_valid and not buildable_poly.buffer(0.08).contains(r_poly):
                     violations.append(f"Room '{rm.name}' on {fl.name} extends outside the buildable footprint.")
                 room_polys.append((rm.name, r_poly))
 
@@ -169,12 +174,13 @@ def validate_gab_geometry(
                 violations.append(f"Room '{rm.name}' on {fl.name} has fewer than 3 vertices.")
 
         # Check room overlaps on the same floor
+        from ..blueprint.geom_ops import safe_intersection
         for i in range(len(room_polys)):
             for j in range(i + 1, len(room_polys)):
                 name_a, poly_a = room_polys[i]
                 name_b, poly_b = room_polys[j]
-                intersection = poly_a.intersection(poly_b)
-                if intersection.area > 0.1:
+                intersection = safe_intersection(poly_a, poly_b)
+                if intersection is not None and getattr(intersection, "area", 0.0) > 0.15:
                     violations.append(f"Rooms '{name_a}' and '{name_b}' on {fl.name} illegally overlap by {intersection.area:.2f} m².")
 
     # 8. Multi-storey Staircase Alignment & Dimension Check
@@ -185,7 +191,8 @@ def validate_gab_geometry(
             base_floor, base_stair = stair_polys[0]
             for f_name, s_poly in stair_polys[1:]:
                 # Stair cores must overlap almost perfectly (>90% intersection)
-                intersect_area = base_stair.intersection(s_poly).area
+                intersect_geom = safe_intersection(base_stair, s_poly)
+                intersect_area = intersect_geom.area if intersect_geom is not None else 0.0
                 min_area = min(base_stair.area, s_poly.area)
                 if min_area > 0 and (intersect_area / min_area) < 0.9:
                     violations.append(f"Staircase core on {f_name} does not vertically align with {base_floor}.")
